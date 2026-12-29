@@ -52,6 +52,10 @@ export function AdminConsole({ catalog, onCatalogRefresh }: AdminConsoleProps) {
   const [jobStatusFilter, setJobStatusFilter] = useState('');
   const [feedback, setFeedback] = useState('');
   const [creditInputs, setCreditInputs] = useState<Record<number, string>>({});
+  const [planDrafts, setPlanDrafts] = useState<
+    Record<string, { priceMonthlyUsd: string; creditsPerMonth: string; localPrice: string }>
+  >({});
+  const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
 
   async function loadAll() {
     setLoading(true);
@@ -96,6 +100,20 @@ export function AdminConsole({ catalog, onCatalogRefresh }: AdminConsoleProps) {
   useEffect(() => {
     void loadAll();
   }, [jobStatusFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setPlanDrafts((prev) => {
+      const next = { ...prev };
+      for (const p of catalog.plans) {
+        next[p.id] = {
+          priceMonthlyUsd: String(p.priceMonthlyUsd),
+          creditsPerMonth: String(p.creditsPerMonth),
+          localPrice: omConfig.planPricesLocal?.[p.id] ?? '',
+        };
+      }
+      return next;
+    });
+  }, [catalog.plans, omConfig.planPricesLocal]);
 
   async function updateUser(
     id: number,
@@ -208,6 +226,73 @@ export function AdminConsole({ catalog, onCatalogRefresh }: AdminConsoleProps) {
       await loadAll();
     } finally {
       setReviewingId(null);
+    }
+  }
+
+  async function savePlan(planId: string, planName: string) {
+    const draft = planDrafts[planId];
+    if (!draft) return;
+
+    const priceMonthlyUsd = Math.round(Number(draft.priceMonthlyUsd));
+    const creditsPerMonth = Math.round(Number(draft.creditsPerMonth));
+
+    if (!Number.isFinite(priceMonthlyUsd) || priceMonthlyUsd < 0 || priceMonthlyUsd > 10000) {
+      setFeedback('Monthly USD price must be between 0 and 10,000.');
+      return;
+    }
+    if (!Number.isFinite(creditsPerMonth) || creditsPerMonth < 0 || creditsPerMonth > 1000000) {
+      setFeedback('Monthly credits must be between 0 and 1,000,000.');
+      return;
+    }
+
+    setFeedback('');
+    setSavingPlanId(planId);
+    try {
+      const planRes = await authFetch(`/api/admin/plans/${encodeURIComponent(planId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ priceMonthlyUsd, creditsPerMonth }),
+      });
+      const planData = (await planRes.json()) as { error?: string };
+      if (!planRes.ok) {
+        setFeedback(planData.error || `Could not update ${planName} plan.`);
+        return;
+      }
+
+      if (planId !== 'free') {
+        const nextLocalPrices = {
+          ...omConfig.planPricesLocal,
+          [planId]: draft.localPrice.trim(),
+        };
+        const omRes = await authFetch('/api/admin/orange-money/config', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            isEnabled: omConfig.isEnabled,
+            phoneNumber: omConfig.phoneNumber,
+            accountName: omConfig.accountName,
+            currency: omConfig.currency,
+            exchangeNote: omConfig.exchangeNote,
+            instructions: omConfig.instructions,
+            planPricesLocal: nextLocalPrices,
+          }),
+        });
+        const omData = (await omRes.json()) as { config?: OrangeMoneyConfig; error?: string };
+        if (omRes.ok && omData.config) {
+          setOmConfig(omData.config);
+        } else {
+          setFeedback(
+            `${planName} USD price & credits updated, but local ${omConfig.currency} price could not be saved: ${omData.error || 'Unknown error.'}`,
+          );
+          await onCatalogRefresh();
+          return;
+        }
+      }
+
+      await onCatalogRefresh();
+      setFeedback(`${planName} plan saved.`);
+    } catch {
+      setFeedback(`Unable to update ${planName} plan.`);
+    } finally {
+      setSavingPlanId(null);
     }
   }
 
@@ -784,18 +869,118 @@ export function AdminConsole({ catalog, onCatalogRefresh }: AdminConsoleProps) {
       )}
 
       {tab === 'plans' && (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {catalog.plans.map((p) => (
-            <div key={p.id} className="rounded-xl border border-[#1E212B] bg-[#0E1016] p-5 space-y-2">
-              <p className="font-display text-base font-semibold text-white">{p.name}</p>
-              <p className="font-mono tabular-nums text-sm text-indigo-300">
-                ${p.priceMonthlyUsd}/mo · {p.creditsPerMonth.toLocaleString()} credits
-              </p>
-              <p className="text-xs text-slate-400">
-                Max {p.maxResolution} · {p.maxDurationSec}s · {p.maxVariations}× variations
-              </p>
-            </div>
-          ))}
+        <div className="space-y-4">
+          <div className="rounded-xl border border-[#1E212B] bg-[#0E1016] px-5 py-4">
+            <p className="text-sm font-medium text-white">Edit Subscription Prices &amp; Credits</p>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Changes apply immediately on the Credits &amp; Plans page and for all new Orange Money requests.
+            </p>
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {catalog.plans.map((p) => {
+              const draft = planDrafts[p.id] ?? {
+                priceMonthlyUsd: String(p.priceMonthlyUsd),
+                creditsPerMonth: String(p.creditsPerMonth),
+                localPrice: omConfig.planPricesLocal?.[p.id] ?? '',
+              };
+              const isSaving = savingPlanId === p.id;
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-xl border border-[#1E212B] bg-[#0E1016] p-5 flex flex-col gap-3"
+                >
+                  <div>
+                    <p className="font-display text-base font-semibold text-white">{p.name}</p>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Max {p.maxResolution} · {p.maxDurationSec}s · {p.maxVariations}× variations
+                    </p>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={`plan-usd-${p.id}`}
+                      className="block text-[11px] font-medium text-slate-300 mb-1"
+                    >
+                      Monthly Price (USD)
+                    </label>
+                    <input
+                      id={`plan-usd-${p.id}`}
+                      type="number"
+                      min={0}
+                      max={10000}
+                      step={1}
+                      value={draft.priceMonthlyUsd}
+                      onChange={(e) =>
+                        setPlanDrafts((prev) => ({
+                          ...prev,
+                          [p.id]: { ...draft, priceMonthlyUsd: e.target.value },
+                        }))
+                      }
+                      className="w-full h-9 rounded-lg bg-[#07080B] border border-[#232736] px-3 text-sm font-mono text-white"
+                    />
+                  </div>
+
+                  {p.id !== 'free' && (
+                    <div>
+                      <label
+                        htmlFor={`plan-local-${p.id}`}
+                        className="block text-[11px] font-medium text-slate-300 mb-1"
+                      >
+                        Orange Money Price ({omConfig.currency || 'SLE'})
+                      </label>
+                      <input
+                        id={`plan-local-${p.id}`}
+                        type="text"
+                        value={draft.localPrice}
+                        onChange={(e) =>
+                          setPlanDrafts((prev) => ({
+                            ...prev,
+                            [p.id]: { ...draft, localPrice: e.target.value },
+                          }))
+                        }
+                        placeholder="e.g. 446.50"
+                        className="w-full h-9 rounded-lg bg-[#07080B] border border-[#232736] px-3 text-sm font-mono text-white"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor={`plan-credits-${p.id}`}
+                      className="block text-[11px] font-medium text-slate-300 mb-1"
+                    >
+                      Credits per Month
+                    </label>
+                    <input
+                      id={`plan-credits-${p.id}`}
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      step={1}
+                      value={draft.creditsPerMonth}
+                      onChange={(e) =>
+                        setPlanDrafts((prev) => ({
+                          ...prev,
+                          [p.id]: { ...draft, creditsPerMonth: e.target.value },
+                        }))
+                      }
+                      className="w-full h-9 rounded-lg bg-[#07080B] border border-[#232736] px-3 text-sm font-mono text-white"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => void savePlan(p.id, p.name)}
+                    className="mt-auto h-9 rounded-lg accent-btn text-xs font-medium text-white inline-flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                  >
+                    {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>{isSaving ? 'Saving…' : `Save ${p.name}`}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

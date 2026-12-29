@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import {
   AlertCircle,
+  Camera,
   Check,
   Copy,
   ImagePlus,
   Loader2,
   X,
 } from 'lucide-react';
+import { CameraCaptureModal } from './CameraCaptureModal';
 import { authFetch } from '../lib/firebase';
 import { ANIMATION_PRESETS, STUDIO_MEDIA } from '../lib/constants';
 import type {
@@ -51,6 +53,7 @@ export function ImageToVideoStudio({
   const [storyboard, setStoryboard] = useState<StoryboardResult | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -215,6 +218,25 @@ export function ImageToVideoStudio({
                 className="hidden"
                 onChange={(e) => handlePickedFile(e.target.files?.[0])}
               />
+            </div>
+
+            <div className="mt-2.5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="h-9 rounded-lg border border-[#2A2F42] bg-[#07080B] text-xs text-slate-300 hover:border-indigo-500/60 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ImagePlus className="h-3.5 w-3.5" />
+                <span>Browse Photo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCameraOpen(true)}
+                className="h-9 rounded-lg border border-indigo-500/40 bg-indigo-500/10 text-xs text-indigo-200 hover:bg-indigo-500/20 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                <span>{previewUrl ? 'Retake Photo' : 'Take Photo'}</span>
+              </button>
             </div>
 
             <div className="mt-3">
@@ -419,6 +441,13 @@ export function ImageToVideoStudio({
           </div>
         </div>
       </div>
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(file) => handlePickedFile(file)}
+        title="Capture Photo for Motion"
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 {
   "name": "SMK AI Studio",
   "description": "Professional AI creative studio for generating cinematic text-to-video, image-to-video animations, AI imagery, and enhanced filmmaking prompts.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

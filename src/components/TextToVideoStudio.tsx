@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BookmarkCheck,
   BookmarkPlus,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -16,6 +17,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { CameraCaptureModal } from './CameraCaptureModal';
 import { authFetch } from '../lib/firebase';
 import {
   createUnlockedAudioContext,
@@ -94,6 +96,7 @@ export function TextToVideoStudio({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -483,17 +486,35 @@ export function TextToVideoStudio({
                     Camera pans smoothly across this frame
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setCameraOpen(true)}
+                  className="h-8 px-2.5 rounded-lg border border-[#2B3042] text-[11px] text-slate-200 hover:border-indigo-500/60 hover:text-white inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>Retake</span>
+                </button>
               </div>
             ) : (
               <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full h-9 rounded-lg border border-dashed border-[#2B3042] bg-[#07080B] text-xs text-slate-300 hover:border-indigo-500/60 hover:text-white inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Attach JPG, PNG, or WebP frame</span>
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full h-9 rounded-lg border border-dashed border-[#2B3042] bg-[#07080B] text-xs text-slate-300 hover:border-indigo-500/60 hover:text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Upload Frame</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCameraOpen(true)}
+                    className="w-full h-9 rounded-lg border border-indigo-500/40 bg-indigo-500/10 text-xs text-indigo-200 hover:bg-indigo-500/20 hover:text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    <span>Take Photo</span>
+                  </button>
+                </div>
                 <div className="grid grid-cols-4 gap-1.5">
                   {SAMPLE_FRAMES.map((sample) => (
                     <button
@@ -849,6 +870,13 @@ export function TextToVideoStudio({
           )}
         </div>
       </div>
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(file) => handleFilePicked(file)}
+        title="Capture Photo for Video"
+      />
     </div>
   );
 }

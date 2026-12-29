@@ -150,6 +150,21 @@ export const orangeMoneyPayments = pgTable('orange_money_payments', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const chatMessages = pgTable('chat_messages', {
+  id: serial('id').primaryKey(),
+  clientUserId: integer('client_user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  senderUserId: integer('sender_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  senderRole: text('sender_role').notNull(), // 'user' | 'admin'
+  body: text('body').notNull(),
+  isReadByAdmin: boolean('is_read_by_admin').notNull().default(false),
+  isReadByUser: boolean('is_read_by_user').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   generations: many(generations),
   creditTransactions: many(creditTransactions),

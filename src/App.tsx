@@ -9,9 +9,11 @@ import {
   LayoutDashboard,
   Loader2,
   Menu,
+  MessageSquare,
   Palette,
   Settings,
   Shield,
+  SlidersHorizontal,
   Wand2,
   X,
 } from 'lucide-react';
@@ -29,23 +31,27 @@ import { AuthGate } from './components/AuthGate';
 import { DashboardHome } from './components/DashboardHome';
 import { TextToVideoStudio } from './components/TextToVideoStudio';
 import { ImageToVideoStudio } from './components/ImageToVideoStudio';
+import { MediaEditorStudio } from './components/MediaEditorStudio';
 import { ImageGeneratorStudio } from './components/ImageGeneratorStudio';
 import { PromptAssistantView } from './components/PromptAssistantView';
 import { GalleryView, HistoryView } from './components/GalleryAndHistory';
 import { BillingAndPlans } from './components/BillingAndPlans';
 import { AdminConsole } from './components/AdminConsole';
+import { ChatHub } from './components/ChatHub';
 import { SettingsAndHelp } from './components/SettingsAndHelp';
 
 const VIEW_LABELS: Record<StudioView, string> = {
   dashboard: 'Studio Home',
   text_to_video: 'Text to Video',
   image_to_video: 'Motion Director',
+  editor: 'Photo & Video Editor',
   image_studio: 'Image Prompts',
   prompt_assistant: 'Prompt Assistant',
   gallery: 'My Creations',
   history: 'Generation History',
   billing: 'Credits & Plans',
   admin: 'Admin Console',
+  chat: 'Messages',
   settings: 'Settings & Help',
 };
 
@@ -62,6 +68,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [seededPrompt, setSeededPrompt] = useState('');
   const [incomingI2V, setIncomingI2V] = useState<SendToImageToVideoPayload | null>(null);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   const loadCatalog = useCallback(async () => {
     try {
@@ -77,9 +84,10 @@ export default function App() {
   const loadUserWorkspace = useCallback(async () => {
     setLoadError('');
     try {
-      const [meRes, genRes] = await Promise.all([
+      const [meRes, genRes, unreadRes] = await Promise.all([
         authFetch('/api/me'),
         authFetch('/api/generations'),
+        authFetch('/api/chat/unread'),
       ]);
 
       if (!meRes.ok) {
@@ -97,6 +105,10 @@ export default function App() {
         const genData = (await genRes.json()) as { generations: GenerationItem[] };
         setGenerations(genData.generations ?? []);
       }
+      if (unreadRes.ok) {
+        const unreadData = (await unreadRes.json()) as { unreadCount?: number };
+        setUnreadChatCount(unreadData.unreadCount ?? 0);
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to connect to studio backend.');
     }
@@ -111,6 +123,7 @@ export default function App() {
         setProfile(null);
         setGenerations([]);
         setTransactions([]);
+        setUnreadChatCount(0);
       }
     });
     return unsub;
@@ -198,11 +211,17 @@ export default function App() {
     { id: 'dashboard', label: 'Studio Home', icon: LayoutDashboard },
     { id: 'text_to_video', label: 'Text to Video', icon: Clapperboard },
     { id: 'image_to_video', label: 'Motion Director', icon: ImagePlus },
+    { id: 'editor', label: 'Photo & Video Editor', icon: SlidersHorizontal },
     { id: 'image_studio', label: 'Image Prompts', icon: Palette },
     { id: 'prompt_assistant', label: 'Prompt Assistant', icon: Wand2 },
     { id: 'gallery', label: 'My Creations', icon: FolderOpen },
     { id: 'history', label: 'History', icon: History },
     { id: 'billing', label: 'Credits & Plans', icon: CreditCard },
+    {
+      id: 'chat',
+      label: profile.role === 'admin' ? 'Client Chat' : 'Chat with Owner',
+      icon: MessageSquare,
+    },
     ...(profile.role === 'admin'
       ? [{ id: 'admin' as StudioView, label: 'Admin Console', icon: Shield, adminOnly: true }]
       : []),
@@ -239,7 +258,12 @@ export default function App() {
                 }`}
               >
                 <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-indigo-400' : ''}`} />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left">{item.label}</span>
+                {item.id === 'chat' && unreadChatCount > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-indigo-500 text-[10px] font-semibold text-white inline-flex items-center justify-center">
+                    {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -322,7 +346,12 @@ export default function App() {
                     }`}
                   >
                     <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-indigo-400' : ''}`} />
-                    <span>{item.label}</span>
+                    <span className="flex-1 text-left">{item.label}</span>
+                    {item.id === 'chat' && unreadChatCount > 0 && (
+                      <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-indigo-500 text-[10px] font-semibold text-white inline-flex items-center justify-center">
+                        {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -352,6 +381,19 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('chat')}
+              aria-label={profile.role === 'admin' ? 'Client Chat' : 'Chat with Owner'}
+              className="relative h-9 w-9 rounded-lg border border-[#1E212B] text-slate-300 hover:text-white hover:border-indigo-500/50 inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <MessageSquare className="h-4 w-4" />
+              {unreadChatCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-indigo-500 text-[9px] font-semibold text-white inline-flex items-center justify-center">
+                  {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => navigate('billing')}
@@ -407,6 +449,10 @@ export default function App() {
             />
           )}
 
+          {view === 'editor' && (
+            <MediaEditorStudio onSendToVideo={handleSendToVideo} />
+          )}
+
           {view === 'image_studio' && (
             <ImageGeneratorStudio
               user={profile}
@@ -450,6 +496,10 @@ export default function App() {
 
           {view === 'admin' && profile.role === 'admin' && (
             <AdminConsole catalog={catalog} onCatalogRefresh={loadCatalog} />
+          )}
+
+          {view === 'chat' && (
+            <ChatHub profile={profile} onUnreadChange={setUnreadChatCount} />
           )}
 
           {view === 'settings' && (

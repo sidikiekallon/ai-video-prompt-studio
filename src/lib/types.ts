@@ -2,12 +2,14 @@ export type StudioView =
   | 'dashboard'
   | 'text_to_video'
   | 'image_to_video'
+  | 'editor'
   | 'image_studio'
   | 'prompt_assistant'
   | 'gallery'
   | 'history'
   | 'billing'
   | 'admin'
+  | 'chat'
   | 'settings';
 
 export interface UserProfile {
@@ -246,5 +248,29 @@ export interface OrangeMoneyPayment {
   adminNote: string;
   status: 'pending' | 'approved' | 'rejected';
   reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  clientUserId: number;
+  senderUserId: number | null;
+  senderRole: 'user' | 'admin';
+  body: string;
+  isReadByAdmin: boolean;
+  isReadByUser: boolean;
+  createdAt: string;
+}
+
+export interface ChatThreadSummary {
+  userId: number;
+  email: string;
+  displayName: string;
+  avatarUrl: string;
+  planId: string;
+  credits: number;
+  online: boolean;
+  unreadCount: number;
+  lastMessage: ChatMessage | null;
   createdAt: string;
 }

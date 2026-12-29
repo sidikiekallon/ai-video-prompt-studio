@@ -1,13 +1,15 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import http from 'node:http';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import fs from 'fs';
 import path from 'path';
-import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
 import {
+  chatMessages,
   creditTransactions,
   generations,
   orangeMoneyPayments,
@@ -26,6 +28,13 @@ import {
 } from './src/db/users.ts';
 import { ensureCatalogSeeded } from './src/db/seed.ts';
 import { requireAdmin, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  attachChatWebSocket,
+  broadcastChatMessage,
+  broadcastChatRead,
+  getPresenceSnapshot,
+  type SerializedChatMessage,
+} from './server/chatWs.ts';
 import {
   deleteMediaFile,
   detectImageMimeFromBytes,
@@ -2024,6 +2033,281 @@ app.patch('/api/admin/tickets/:id', requireAuth, requireAdmin, async (req: AuthR
   }
 });
 
+// ---------------------------------------------------------------------------
+// Real-Time Client <-> Studio Owner Chat API (persisted in Cloud SQL + WS)
+// ---------------------------------------------------------------------------
+function serializeChatMessage(row: typeof chatMessages.$inferSelect): SerializedChatMessage {
+  return {
+    id: row.id,
+    clientUserId: row.clientUserId,
+    senderUserId: row.senderUserId,
+    senderRole: row.senderRole === 'admin' ? 'admin' : 'user',
+    body: row.body,
+    isReadByAdmin: row.isReadByAdmin,
+    isReadByUser: row.isReadByUser,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+const chatMessageBodySchema = z.object({
+  body: z.string().trim().min(1, 'Message cannot be empty.').max(2000, 'Message is too long (max 2,000 characters).'),
+});
+
+app.get('/api/chat/unread', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.appUser!;
+    if (user.role === 'admin') {
+      const [row] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(chatMessages)
+        .where(and(eq(chatMessages.senderRole, 'user'), eq(chatMessages.isReadByAdmin, false)));
+      res.json({ unreadCount: row?.count ?? 0 });
+      return;
+    }
+    const [row] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(chatMessages)
+      .where(
+        and(
+          eq(chatMessages.clientUserId, user.id),
+          eq(chatMessages.senderRole, 'admin'),
+          eq(chatMessages.isReadByUser, false),
+        ),
+      );
+    res.json({ unreadCount: row?.count ?? 0 });
+  } catch (error) {
+    console.error('Chat unread count failed:', error);
+    res.status(500).json({ error: 'Failed to load unread messages count.' });
+  }
+});
+
+app.get('/api/chat/messages', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.appUser!.id;
+    await db
+      .update(chatMessages)
+      .set({ isReadByUser: true })
+      .where(
+        and(
+          eq(chatMessages.clientUserId, userId),
+          eq(chatMessages.senderRole, 'admin'),
+          eq(chatMessages.isReadByUser, false),
+        ),
+      );
+    broadcastChatRead({ clientUserId: userId, readerRole: 'user' });
+
+    const rows = await db
+      .select()
+      .from(chatMessages)
+      .where(eq(chatMessages.clientUserId, userId))
+      .orderBy(asc(chatMessages.createdAt), asc(chatMessages.id))
+      .limit(300);
+
+    const presence = getPresenceSnapshot();
+    res.json({
+      messages: rows.map(serializeChatMessage),
+      adminOnline: presence.adminOnline,
+    });
+  } catch (error) {
+    console.error('Fetch chat messages failed:', error);
+    res.status(500).json({ error: 'Failed to load messages.' });
+  }
+});
+
+app.post('/api/chat/messages', requireAuth, promptLimiter, async (req: AuthRequest, res: Response) => {
+  const parsed = chatMessageBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid message.' });
+    return;
+  }
+  try {
+    const user = req.appUser!;
+    const [inserted] = await db
+      .insert(chatMessages)
+      .values({
+        clientUserId: user.id,
+        senderUserId: user.id,
+        senderRole: 'user',
+        body: parsed.data.body,
+        isReadByAdmin: false,
+        isReadByUser: true,
+      })
+      .returning();
+
+    const serialized = serializeChatMessage(inserted);
+    broadcastChatMessage(serialized);
+    res.status(201).json({ message: serialized });
+  } catch (error) {
+    console.error('Send client chat message failed:', error);
+    res.status(500).json({ error: 'Failed to send message.' });
+  }
+});
+
+app.get('/api/admin/chat/threads', requireAuth, requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const clientRows = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        displayName: users.displayName,
+        avatarUrl: users.avatarUrl,
+        planId: users.planId,
+        credits: users.credits,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(ne(users.role, 'admin'))
+      .orderBy(desc(users.createdAt))
+      .limit(200);
+
+    const allMessages = await db
+      .select()
+      .from(chatMessages)
+      .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id))
+      .limit(2000);
+
+    const lastMessageByClient = new Map<number, SerializedChatMessage>();
+    const unreadByClient = new Map<number, number>();
+
+    for (const row of allMessages) {
+      if (!lastMessageByClient.has(row.clientUserId)) {
+        lastMessageByClient.set(row.clientUserId, serializeChatMessage(row));
+      }
+      if (row.senderRole === 'user' && !row.isReadByAdmin) {
+        unreadByClient.set(row.clientUserId, (unreadByClient.get(row.clientUserId) ?? 0) + 1);
+      }
+    }
+
+    const onlineSet = new Set(getPresenceSnapshot().onlineClientIds);
+
+    const threads = clientRows
+      .map((client) => ({
+        userId: client.id,
+        email: client.email,
+        displayName: client.displayName || client.email.split('@')[0] || 'Client',
+        avatarUrl: client.avatarUrl,
+        planId: client.planId,
+        credits: client.credits,
+        online: onlineSet.has(client.id),
+        unreadCount: unreadByClient.get(client.id) ?? 0,
+        lastMessage: lastMessageByClient.get(client.id) ?? null,
+        createdAt: client.createdAt.toISOString(),
+      }))
+      .sort((a, b) => {
+        if (b.unreadCount !== a.unreadCount) return b.unreadCount - a.unreadCount;
+        const aTime = a.lastMessage ? Date.parse(a.lastMessage.createdAt) : 0;
+        const bTime = b.lastMessage ? Date.parse(b.lastMessage.createdAt) : 0;
+        if (bTime !== aTime) return bTime - aTime;
+        return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+      });
+
+    res.json({ threads });
+  } catch (error) {
+    console.error('Admin chat threads fetch failed:', error);
+    res.status(500).json({ error: 'Failed to load client conversations.' });
+  }
+});
+
+app.get(
+  '/api/admin/chat/threads/:userId/messages',
+  requireAuth,
+  requireAdmin,
+  async (req: AuthRequest, res: Response) => {
+    const clientUserId = Number.parseInt(String(req.params['userId']), 10);
+    if (!Number.isFinite(clientUserId) || clientUserId <= 0) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
+    try {
+      const [client] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, clientUserId))
+        .limit(1);
+      if (!client) {
+        res.status(404).json({ error: 'Client not found.' });
+        return;
+      }
+
+      await db
+        .update(chatMessages)
+        .set({ isReadByAdmin: true })
+        .where(
+          and(
+            eq(chatMessages.clientUserId, clientUserId),
+            eq(chatMessages.senderRole, 'user'),
+            eq(chatMessages.isReadByAdmin, false),
+          ),
+        );
+      broadcastChatRead({ clientUserId, readerRole: 'admin' });
+
+      const rows = await db
+        .select()
+        .from(chatMessages)
+        .where(eq(chatMessages.clientUserId, clientUserId))
+        .orderBy(asc(chatMessages.createdAt), asc(chatMessages.id))
+        .limit(300);
+
+      res.json({
+        messages: rows.map(serializeChatMessage),
+        online: getPresenceSnapshot().onlineClientIds.includes(clientUserId),
+      });
+    } catch (error) {
+      console.error('Admin fetch thread messages failed:', error);
+      res.status(500).json({ error: 'Failed to load conversation messages.' });
+    }
+  },
+);
+
+app.post(
+  '/api/admin/chat/threads/:userId/messages',
+  requireAuth,
+  requireAdmin,
+  promptLimiter,
+  async (req: AuthRequest, res: Response) => {
+    const clientUserId = Number.parseInt(String(req.params['userId']), 10);
+    if (!Number.isFinite(clientUserId) || clientUserId <= 0) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
+    const parsed = chatMessageBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid message.' });
+      return;
+    }
+    try {
+      const [client] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, clientUserId))
+        .limit(1);
+      if (!client) {
+        res.status(404).json({ error: 'Client not found.' });
+        return;
+      }
+
+      const [inserted] = await db
+        .insert(chatMessages)
+        .values({
+          clientUserId,
+          senderUserId: req.appUser!.id,
+          senderRole: 'admin',
+          body: parsed.data.body,
+          isReadByAdmin: true,
+          isReadByUser: false,
+        })
+        .returning();
+
+      const serialized = serializeChatMessage(inserted);
+      broadcastChatMessage(serialized);
+      res.status(201).json({ message: serialized });
+    } catch (error) {
+      console.error('Admin send chat message failed:', error);
+      res.status(500).json({ error: 'Failed to send reply.' });
+    }
+  },
+);
+
 async function startServer() {
   const port = Number(process.env['PORT'] ?? 3000);
   const isProd = process.env['NODE_ENV'] === 'production';
@@ -2119,7 +2403,10 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  attachChatWebSocket(server);
+
+  server.listen(port, '0.0.0.0', () => {
     console.log(`SMK AI Studio server running on http://0.0.0.0:${port}`);
   });
 }
